@@ -25,7 +25,7 @@ Synonym to word** to practice just the reverse direction.
 
 ## Adding words
 
-Paste one pair per line into **Words**. Repeat a word for another definition.
+تو هر لاین یک کلمه اضافه کنید
 
 ```text
 غوک : قورباغه
