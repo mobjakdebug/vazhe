@@ -1490,7 +1490,42 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
+def check_package(app):
+    """Exercise the offline runtime without a display, hotkey or audio devices."""
+    if app.windowIcon().pixmap(32, 32).isNull():
+        return 10
+    cfg, store = Config.load(), WordStore()
+    cfg.crispasr_path = 'bin/cpu/crispasr.exe'
+    cfg.gpu_backend = cfg.crispasr_build = 'cpu'
+    pipe = Pipeline(cfg, store)
+    page = HomePage(pipe, cfg)
+    try:
+        if not pipe.tts.covers_dictionary(store):
+            return 11
+        for entry in store.entries.values():
+            for meaning in entry['meanings']:
+                if entry['word'] not in store.lookup(meaning, mode='reverse').speech():
+                    return 12
+        page.show_result(store.lookup(next(iter(store.entries))))
+        if page.grab().isNull():
+            return 13
+        pipe.stt.load()
+        server = pipe.stt.local
+        if server is None:
+            return 14
+        deadline = time.monotonic() + 45
+        while server.starting and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.05)
+        return 0 if server.ready else 15
+    finally:
+        pipe.stt.close()
+
+
 def main():
+    check = sys.argv[1:] == ['--self-test']
+    if check:
+        os.environ['QT_QPA_PLATFORM'] = 'offscreen'
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Vazhe.Desktop")
@@ -1499,6 +1534,8 @@ def main():
     app.setWindowIcon(QIcon(str(core.ASSETS_DIR / "vazhe.svg")))
     load_app_font(app)
     app.setStyleSheet(QSS)
+    if check:
+        sys.exit(check_package(app))
     w = MainWindow()
     app.aboutToQuit.connect(w.pipe.close)
     w.show()

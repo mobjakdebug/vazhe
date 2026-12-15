@@ -31,8 +31,15 @@ jobs:
       - name: Build both executables
         run: python -m PyInstaller --noconfirm Vazhe.spec
       - name: Check startup and cached speech
-        shell: powershell
-        run: ./windows/smoke.ps1
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'vazhe-test'
+          New-Item -ItemType Directory $env:LOCALAPPDATA | Out-Null
+          foreach ($exe in 'Vazhe/Vazhe.exe', 'Vazhe-Standalone.exe') {
+            $p = Start-Process "dist/$exe" -ArgumentList '--self-test' -PassThru
+            if (!$p.WaitForExit(150000)) { Write-Host "::error::$exe timed out"; exit 1 }
+            if ($p.ExitCode -ne 0) { Write-Host "::error::$exe failed with code $($p.ExitCode)"; exit 1 }
+            Write-Host "$exe passed"
+          }
       - name: Package downloads
         run: |
           New-Item -ItemType Directory release | Out-Null

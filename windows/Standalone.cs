@@ -65,8 +65,9 @@ static class Standalone
     }
 
     [STAThread]
-    static int Main()
+    static int Main(string[] args)
     {
+        bool check = args.Length == 1 && args[0] == "--self-test";
         try
         {
             string version;
@@ -75,13 +76,17 @@ static class Standalone
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             string folder = Path.Combine(local, "Vazhe", "runtime", version);
             if (!Verified(folder)) Install(folder);
-            Process.Start(new ProcessStartInfo(Path.Combine(folder, "Vazhe.exe")) {
-                UseShellExecute = false, WorkingDirectory = folder
-            });
+            using (var app = Process.Start(new ProcessStartInfo(Path.Combine(folder, "Vazhe.exe")) {
+                UseShellExecute = false, WorkingDirectory = folder, Arguments = check ? "--self-test" : ""
+            }))
+            {
+                if (check) { app.WaitForExit(); return app.ExitCode; }
+            }
             return 0;
         }
         catch (Exception ex)
         {
+            if (check) { Console.Error.WriteLine(ex); return 1; }
             MessageBox.Show("Could not open Vazhe.\n\n" + ex.Message, "Vazhe",
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
