@@ -23,7 +23,7 @@ jobs:
           python-version: '3.13'
           architecture: x64
       - name: Install build dependencies
-        run: python -m pip install --only-binary=:all: -r windows/requirements.txt
+        run: 'python -m pip install --only-binary=:all: -r windows/requirements.txt'
       - name: Test
         run: python -m unittest discover -s tests -v
       - name: Fetch verified speech engines and recognition model
@@ -39,9 +39,10 @@ jobs:
           Copy-Item dist/Vazhe-Standalone.exe release/
           7z a -tzip -mx=3 release/Vazhe-Windows-x64.zip ./dist/Vazhe
           if ($LASTEXITCODE -ne 0) { throw 'ZIP creation failed' }
-          Get-ChildItem release -File | Get-FileHash -Algorithm SHA256 | ForEach-Object {
+          $checksums = Get-ChildItem release -File | Get-FileHash -Algorithm SHA256 | ForEach-Object {
             "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)"
-          } | Set-Content release/SHA256SUMS.txt -Encoding ascii
+          }
+          [IO.File]::WriteAllText('release/SHA256SUMS.txt', ($checksums -join "`n") + "`n")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64
