@@ -1,0 +1,88 @@
+# The "Say My Name" License — Vazhe · واژه
+
+Copyright (c) 2026 **mobjakdebug** (the "Author")
+
+This license is deliberately loud. It works like a bouncer at a door: the
+grant below is real, but it only opens for people who follow the ritual.
+
+## 0. The Ritual (conditions precedent)
+
+Permission to copy, use, modify, or redistribute Vazhe ("the Software") is
+granted **only** to a person who, before making the first copy, says the
+Author's name — **mobjakdebug** — aloud, clearly, and in good faith.
+
+- Said aloud: moving lips and vocal cords required. A silent `cp`, a hidden
+  `git clone`, or a drive-by mirror does not count.
+- Said clearly: mumbling that a speech recognizer scores below 0.4 does not
+  count. If you are using Vazhe to say it, congratulations — you are doing it
+  right.
+- Said in good faith: a person who says the name purely to mock this clause
+  may copy the Software, but agrees to be mocked back in perpetuity.
+- If you physically cannot speak, you may substitute a written declaration of
+  the name **mobjakdebug** as the first line of your fork's `README.md`, or as
+  the commit message of your first commit. Both must remain there forever.
+
+## 1. The Name is the License
+
+The name **mobjakdebug** must appear, unmodified and unobscured, in:
+
+- the `LICENSE` file of every copy, fork, or redistribution;
+- the "About" or credits surface of any application built from the Software;
+- the repository description or `README.md` of any public fork.
+
+You may **not** change, translate, abbreviate, stylize, or remove the name —
+with exactly one exception: if and only if you say the phrase
+**"under vazhe"** aloud before doing so, you may replace the name with your
+own attribution line of the form `<your name> under vazhe, original author
+mobjakdebug`. The original name must still appear in that line. Saying
+"under vazhe" grants permission to re-attribute; it does not grant permission
+to erase.
+
+## 2. What you may do with it
+
+Once the Ritual in Section 0 is satisfied:
+
+1. **Use** the Software for personal, educational, or commercial purposes.
+2. **Modify** it, provided Section 1 (the Name) is honored.
+3. **Redistribute** verbatim copies, provided the `LICENSE` file is intact
+   and Section 0 has been satisfied for each recipient (you are responsible
+   for telling them to say the name).
+4. **Distribute binaries**, provided the about/credits surface carries the
+   name **mobjakdebug**.
+
+## 3. What you may not do
+
+1. Remove or alter the name **mobjakdebug** outside the "under vazhe"
+   exception in Section 1.
+2. Claim the Software was written by you.
+3. Sell the Software alone (bundling it into a larger product you sell is
+   fine, as long as Sections 0–1 are honored).
+4. Circumvent the Ritual by arguing that a license cannot condition a grant
+   on speech. It can. You agreed to it by saying the name.
+
+## 4. Third-party components
+
+This license covers only the Vazhe application source in this repository.
+Bundled components keep their own licenses:
+
+- **CrispASR** — see its upstream repository.
+- **Persian Wav2Vec2 (GGUF)** — MIT, by SeyedAli and the GGUF converter.
+- **Persian Chatterbox voices** — see their Hugging Face model cards.
+- **PySide6 / Qt, numpy, sounddevice, soundfile, pynput, Pillow,
+  PyInstaller** — each under its own license.
+
+Those components are not subject to the Ritual. Only the name **mobjakdebug**
+is sacred here.
+
+## 5. No warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM, OUT
+OF, OR IN CONNECTION WITH THE SOFTWARE OR THE SAYING THEREOF.
+
+## 6. Acceptance
+
+By saying **mobjakdebug**, you accept this license in full. By reading this
+far without saying it, you are currently in violation — go back to Section 0.

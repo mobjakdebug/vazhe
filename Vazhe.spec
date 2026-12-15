@@ -69,6 +69,7 @@ defaults = dict(stt_model='models/stt/' + stt.name, stt_extra_args='-t 2 --no-fl
 (generated / 'defaults.json').write_text(json.dumps(defaults), encoding='utf-8')
 data = [(str(stt), 'bundled/models/stt'), (str(generated / 'defaults.json'), 'bundled'),
         (str(root / 'data/words.json'), 'bundled'), (str(root / 'README.md'), 'bundled'),
+        (str(root / 'LICENSE'), 'bundled'),
         (str(root / 'assets/*.svg'), 'assets')]
 for backend, directory in [('vulkan', root / 'bin/vulkan'), ('cpu', root / 'crispasr-windows-x86_64-cpu')]:
     engine = next(directory.rglob('crispasr.exe')).parent

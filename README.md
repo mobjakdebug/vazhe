@@ -60,3 +60,9 @@ Recognition uses [CrispASR](https://github.com/CrispStrobe/CrispASR) with
 [SeyedAli's Persian Wav2Vec2 model](https://huggingface.co/SeyedAli/Persian-Speech-Transcription-Wav2Vec2-V1)
 in [GGUF format](https://huggingface.co/officialmobai/Persian-meow).
 The voices were generated with [Persian Chatterbox](https://huggingface.co/mazrba/Chatterbox-TTS-Persian-gguf).
+
+## License
+
+Vazhe is released under the custom **"Say My Name" License** — see
+[LICENSE](LICENSE). Short version: say **mobjakdebug** before you copy it, keep
+the name everywhere, and only say *under vazhe* if you want to re-attribute.
