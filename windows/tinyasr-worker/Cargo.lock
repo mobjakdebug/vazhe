@@ -1,0 +1,14 @@
+# This file is intentionally checked in so the worker build remains
+# reproducible even though TinyASR currently has no third-party crates.
+version = 4
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
+
+[[package]]
+name = "vazhe-tinyasr-worker"
+version = "0.1.0"
+dependencies = [
+ "tinyasr",
+]

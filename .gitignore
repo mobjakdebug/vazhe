@@ -10,6 +10,7 @@ dist/
 bin/
 models/
 crispasr-*/
+/windows/tinyasr-worker/target/
 *.gguf
 *.zip
 *.exe

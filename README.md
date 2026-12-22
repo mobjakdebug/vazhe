@@ -13,7 +13,8 @@ An offline Persian dictionary for Windows. Say «دوش» to hear «دیشب», 
 
 Open `Vazhe-Standalone.exe`, or unzip `Vazhe-Windows-x64.zip` and run
 `Vazhe.exe` inside the folder. The single file unpacks once per version.
-Both builds include the recognition model and spoken answers for 124 words.
+Both builds include TinyASR, the offline CrispASR fallback model, and spoken
+answers for 124 words.
 
 Wait for **Live ready**. Hold **Caps Lock** while speaking and release it to
 hear the answer. You can also click the microphone to start and stop.
@@ -48,17 +49,24 @@ Use 64-bit Python 3.13 in a virtual environment. From a clean checkout:
 python -m pip install -r windows/requirements.txt
 python -m unittest discover -s tests
 python windows/prepare.py
+cargo build --release --locked --manifest-path windows/tinyasr-worker/Cargo.toml
 python -m PyInstaller --noconfirm Vazhe.spec
 ```
 
-`prepare.py` downloads and verifies the Q8 recognition model and both speech
-engines. The build uses the dictionary and voice clips in `data/`. The two
-Windows builds go in `dist/`. Run `windows\smoke.ps1` to test both with a
-temporary profile.
+`prepare.py` downloads and verifies the Persian TinyASR model, Silero VAD, the
+Q4 CrispASR fallback model, and both CrispASR speech engines. The build uses the
+dictionary and voice clips in `data/`. The two Windows builds go in `dist/`.
+Run `windows\smoke.ps1` to test both with a temporary profile.
 
-Recognition uses [CrispASR](https://github.com/CrispStrobe/CrispASR) with
-[SeyedAli's Persian Wav2Vec2 model](https://huggingface.co/SeyedAli/Persian-Speech-Transcription-Wav2Vec2-V1)
-in [GGUF format](https://huggingface.co/officialmobai/Persian-meow).
+Recognition defaults to [TinyASR](https://github.com/dkaraush/tinyasr) with its
+Persian `fa.tzf` model and bundled Silero VAD. The existing
+[CrispASR](https://github.com/CrispStrobe/CrispASR) + Persian Wav2Vec2 GGUF path
+remains available in Settings as a fallback/alternative; a compact Q4 Persian
+model is bundled so fallback also works offline. TinyASR's source and
+GPL-3.0-or-later license, the worker's corresponding source, and third-party
+notices are included in the Windows builds under `bundled/`. The notices cover
+the TinyASR model's stated YODAS v3 training-data attribution, the Silero VAD
+MIT license, and the CrispASR fallback model's MIT attribution.
 The voices were generated with [Persian Chatterbox](https://huggingface.co/mazrba/Chatterbox-TTS-Persian-gguf).
 
 ## License

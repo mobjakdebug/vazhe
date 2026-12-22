@@ -22,12 +22,17 @@ jobs:
         with:
           python-version: '3.13'
           architecture: x64
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          toolchain: stable
       - name: Install build dependencies
         run: 'python -m pip install --only-binary=:all: -r windows/requirements.txt'
       - name: Test
         run: python -m unittest discover -s tests -v
-      - name: Fetch verified speech engines and recognition model
+      - name: Fetch verified speech engines and TinyASR models
         run: python windows/prepare.py
+      - name: Build TinyASR worker
+        run: cargo build --release --locked --manifest-path windows/tinyasr-worker/Cargo.toml
       - name: Build both executables
         run: python -m PyInstaller --noconfirm Vazhe.spec
       - name: Check startup and cached speech
@@ -36,7 +41,7 @@ jobs:
           New-Item -ItemType Directory $env:LOCALAPPDATA | Out-Null
           foreach ($exe in 'Vazhe/Vazhe.exe', 'Vazhe-Standalone.exe') {
             $p = Start-Process "dist/$exe" -ArgumentList '--self-test' -PassThru
-            if (!$p.WaitForExit(150000)) { Write-Host "::error::$exe timed out"; exit 1 }
+            if (!$p.WaitForExit(240000)) { Write-Host "::error::$exe timed out"; exit 1 }
             if ($p.ExitCode -ne 0) { Write-Host "::error::$exe failed with code $($p.ExitCode)"; exit 1 }
             Write-Host "$exe passed"
           }

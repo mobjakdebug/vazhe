@@ -13,6 +13,7 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
+import soundfile as sf
 from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QPainter,
                            QPen, QPixmap, QTextOption)
@@ -262,7 +263,10 @@ class Pipeline(QObject):
             next_decode = time.monotonic() + .05
             if not server.ready:
                 continue
-            window = self.rec.snapshot(seconds=2)
+            # TinyASR is genuinely incremental: feed the growing turn so it
+            # can retain committed words. CrispASR keeps the old two-second
+            # preview window because each request is independently decoded.
+            window = self.rec.snapshot() if isinstance(server, core.TinyRecognizer) else self.rec.snapshot(seconds=2)
             audio = core.trim_silence(window)
             if len(audio) < 2880 or stop.is_set():
                 continue
@@ -320,6 +324,14 @@ class Pipeline(QObject):
         self._warmup.stop()
         if server is None:
             self.engine_status.emit("On demand" if self.cfg.stt_mode == "on-demand" else "")
+        elif server.error and not server.ready and self.cfg.stt_engine == "tinyasr" and self.stt._crisp_status()[0]:
+            self._warmup.stop()
+            self.engine_status.emit("CrispASR fallback")
+        elif server.error and not server.ready:
+            self._warmup.stop()
+            self.engine_status.emit("Recognition engine error")
+        elif self.cfg.stt_engine == "tinyasr" and not self.stt._tiny_status()[0]:
+            self.engine_status.emit("CrispASR fallback")
         elif server.ready:
             self.engine_status.emit("Live ready" if self.cfg.stt_mode == "live" else "Preloaded")
         else:
@@ -985,6 +997,9 @@ class SettingsPage(QWidget):
         b1.clicked.connect(lambda: self.pick_file(self.stt_model, "GGUF (*.gguf)"))
         self.stt_backend = QComboBox()
         self.stt_backend.addItems(["omniasr", "wav2vec2", "auto-detect"])
+        self.stt_engine = QComboBox()
+        self.stt_engine.addItem("TinyASR (Persian, ~40 MB)", "tinyasr")
+        self.stt_engine.addItem("CrispASR / Wav2Vec2", "crispasr")
         self.stt_lang = QLineEdit()
         self.stt_args = QLineEdit()
         self.stt_args.setPlaceholderText("optional extra CrispASR flags")
@@ -998,6 +1013,7 @@ class SettingsPage(QWidget):
         b_dl = QPushButton("Download model")
         b_dl.clicked.connect(self.dl_stt)
         self.section("Speech recognition", [
+            ("Engine", self.stt_engine, "TinyASR is the bundled lightweight Persian recognizer. CrispASR remains available as a fallback."),
             ("Recognition", self.stt_mode, "Live and fast modes keep the model in memory. Only the final match plays audio."),
             ("Model", self.hbox(self.stt_model, b1), None),
             ("Backend", self.stt_backend, None),
@@ -1090,7 +1106,7 @@ class SettingsPage(QWidget):
         self.load_values()
         for w in (self.stt_model, self.stt_lang, self.stt_args, self.exe, self.t3, self.s3, self.extra):
             w.editingFinished.connect(self.save)
-        for w in (self.stt_backend, self.stt_mode, self.stt_quant, self.engine_build, self.gpu_backend,
+        for w in (self.stt_engine, self.stt_backend, self.stt_mode, self.stt_quant, self.engine_build, self.gpu_backend,
                   self.in_dev, self.out_dev, self.key, self.mode, self.direction):
             w.currentIndexChanged.connect(self.save)
         for w in (self.strip, self.wordfirst, self.fuzzy):
@@ -1176,6 +1192,7 @@ class SettingsPage(QWidget):
     def load_values(self):
         c = self.cfg
         self.stt_model.setText(c.stt_model)
+        self.stt_engine.setCurrentIndex(max(0, self.stt_engine.findData(c.stt_engine)))
         self.stt_backend.setCurrentText(c.stt_backend)
         self.stt_mode.setCurrentIndex(max(0, self.stt_mode.findData(c.stt_mode)))
         self.stt_quant.setCurrentIndex(max(0, self.stt_quant.findData(c.stt_quant)))
@@ -1207,6 +1224,7 @@ class SettingsPage(QWidget):
             return
         c = self.cfg
         c.stt_model = self.stt_model.text().strip()
+        c.stt_engine = self.stt_engine.currentData()
         c.stt_backend = self.stt_backend.currentText()
         c.stt_mode = self.stt_mode.currentData()
         c.stt_quant = self.stt_quant.currentData()
@@ -1241,6 +1259,7 @@ class SettingsPage(QWidget):
             try:
                 p = core.download_stt(MODELS_DIR / "stt", self.pipe.progress.emit, quant)
                 self.cfg.stt_model = core.rel_path(p)
+                self.cfg.stt_engine = "crispasr"
                 self.cfg.stt_backend = "wav2vec2"
                 self.cfg.save()
                 self.refresh.emit()
@@ -1497,6 +1516,8 @@ def check_package(app):
     cfg, store = Config.load(), WordStore()
     cfg.crispasr_path = 'bin/cpu/crispasr.exe'
     cfg.gpu_backend = cfg.crispasr_build = 'cpu'
+    if not core.resolve_path(cfg.stt_model).is_file():
+        return 16
     pipe = Pipeline(cfg, store)
     page = HomePage(pipe, cfg)
     try:
@@ -1517,7 +1538,35 @@ def check_package(app):
         while server.starting and time.monotonic() < deadline:
             app.processEvents()
             time.sleep(.05)
-        return 0 if server.ready else 15
+        if not server.ready:
+            return 15
+        # Exercise the offline fallback too. A bundled CrispASR executable
+        # without its Persian model would pass startup tests but not be a
+        # usable recovery path if TinyASR fails.
+        pipe.stt.close()
+        cfg.stt_engine = 'crispasr'
+        cfg.stt_model = core.STT_FALLBACK_MODEL
+        cfg.stt_backend = 'wav2vec2'
+        cfg.gpu_backend = cfg.crispasr_build = 'cpu'
+        pipe.stt.load()
+        server = pipe.stt.local
+        if server is None:
+            return 17
+        deadline = time.monotonic() + 90
+        while server.starting and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.05)
+        if not server.ready:
+            return 18
+        # Use a phrase rather than the shortest single-word clip so the
+        # fallback test remains meaningful across quantization differences.
+        clip_text = store.speech_items(cfg)[3]
+        clip_path = pipe.tts._cache_path(pipe.tts._prepared(clip_text))
+        samples, rate = sf.read(str(clip_path), dtype='float32')
+        samples = core.resample(np.asarray(samples, dtype=np.float32), rate)
+        if not pipe.stt.transcribe(samples).strip():
+            return 19
+        return 0
     finally:
         pipe.stt.close()
 

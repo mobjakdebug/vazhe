@@ -37,7 +37,7 @@ class LiveRecognitionTests(unittest.TestCase):
             decode.assert_not_called()
 
     def test_failed_server_uses_cli_but_silence_does_not(self):
-        engine = core.SttEngine(core.Config())
+        engine = core.SttEngine(core.Config(stt_engine="crispasr"))
         engine.local = self.server
         with patch.object(self.server, "_decode", side_effect=["", ConnectionError()]), \
                 patch.object(engine, "status", return_value=(True, "ok")), \
@@ -51,7 +51,7 @@ class LiveRecognitionTests(unittest.TestCase):
             cli.assert_called_once()
 
     def test_mode_and_device_changes_manage_resident_process(self):
-        cfg = core.Config(stt_model="test.gguf", gpu_backend="vulkan", gpu_device=1)
+        cfg = core.Config(stt_engine="crispasr", stt_model="test.gguf", gpu_backend="vulkan", gpu_device=1)
         engine = core.SttEngine(cfg)
         with patch.object(engine, "status", return_value=(True, "ok")), \
                 patch.object(core, "find_crispasr", return_value="crispasr.exe"), \

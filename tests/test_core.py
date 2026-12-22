@@ -113,6 +113,23 @@ class DownloadTests(unittest.TestCase):
             core.download_stt(self.dest.parent, lambda _: None, "invalid")
         download.assert_not_called()
 
+    def test_release_fallback_is_pinned_to_smallest_persian_model(self):
+        self.assertEqual(core.STT_RELEASE_QUANT, "q4_k")
+        self.assertEqual(core.STT_FALLBACK_MODEL,
+                         "models/stt/persian-wav2vec2-v1-q4_k.gguf")
+
+    def test_prepare_pins_fallback_revision_size_and_checksum(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "windows_prepare", Path(__file__).parents[1] / "windows" / "prepare.py")
+        prepare = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(prepare)
+        self.assertEqual(prepare.CRISP_MODEL_REVISION,
+                         "54502d86705d8491e1a0359e5059d6515fb9aacd")
+        self.assertEqual(prepare.CRISP_MODEL_SIZE, core.STT_QUANTS[core.STT_RELEASE_QUANT])
+        self.assertEqual(prepare.CRISP_MODEL_SHA256,
+                         "f5ff18f58645ff9c617684aceab5732b406228fb624614b33bf527b82f1e7c64")
+
 
 class EngineTests(unittest.TestCase):
     def test_engine_install_returns_new_executable_not_other_installed_build(self):
@@ -158,7 +175,7 @@ class EngineTests(unittest.TestCase):
 
     def test_transcription_passes_gpu_selection_and_disables_punctuation_companion(self):
         with tempfile.TemporaryDirectory() as directory:
-            cfg = core.Config(stt_model="test.gguf", gpu_backend="vulkan", gpu_device=1)
+            cfg = core.Config(stt_engine="crispasr", stt_model="test.gguf", gpu_backend="vulkan", gpu_device=1)
             result = SimpleNamespace(returncode=0, stdout="test transcript", stderr="")
             with patch.object(core, "DATA_DIR", Path(directory)), \
                     patch.object(core.SttEngine, "status", return_value=(True, "ok")), \

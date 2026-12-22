@@ -1,0 +1,13 @@
+[package]
+name = "vazhe-tinyasr-worker"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+tinyasr = { path = "../../third_party/tinyasr", features = ["std"] }
+
+[[bin]]
+name = "tinyasr-worker"
+path = "src/main.rs"

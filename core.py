@@ -1,7 +1,7 @@
 """core.py - Vazhe core logic (no GUI).
 
 Persian text normalisation, the word store, matching, speech-to-text
-(Wav2Vec2 CTC), text-to-speech (CrispASR + Chatterbox GGUF) and audio I/O.
+(TinyASR/CrispASR), text-to-speech (CrispASR + Chatterbox GGUF) and audio I/O.
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from live_asr import LocalRecognizer
+from tiny_asr import TinyRecognizer
 
 # PyInstaller's one-file extraction directory is temporary. Keep the shipped
 # files read-only and share edits between the single-file and folder builds.
@@ -39,6 +40,8 @@ WORDS_PATH = DATA_DIR / "words.json"
 
 STT_REPO = "officialmobai/Persian-meow"
 STT_QUANTS = {"q8_0": 373303584, "q5_k": 259860768, "q4_k": 222046496}
+STT_RELEASE_QUANT = "q4_k"
+STT_FALLBACK_MODEL = f"models/stt/persian-wav2vec2-v1-{STT_RELEASE_QUANT}.gguf"
 TTS_REPO = "mazrba/Chatterbox-TTS-Persian-gguf"
 TTS_T3_FILE = "chatterbox-t3-fa-f16.gguf"
 TTS_S3GEN_FILE = "chatterbox-s3gen-q8_0.gguf"
@@ -54,12 +57,16 @@ CRISPASR_RELEASE_API = "https://api.github.com/repos/CrispStrobe/CrispASR/releas
 @dataclass
 class Config:
     # speech recognition
+    stt_engine: str = "tinyasr"          # tinyasr | crispasr
     stt_model: str = ""                   # path to a speech-recognition .gguf
     stt_backend: str = "wav2vec2"         # omniasr | wav2vec2 | auto-detect
     stt_lang: str = "fa"
     stt_extra_args: str = ""
     stt_quant: str = "q8_0"
     stt_mode: str = "live"              # live | warm (on release) | on-demand
+    tinyasr_worker_path: str = "bin/tinyasr/tinyasr-worker.exe"
+    tinyasr_model: str = "models/stt/fa.tzf"
+    tinyasr_vad: str = "models/stt/silero_vad.onnx"
     # speech synthesis
     crispasr_path: str = ""
     crispasr_build: str = "vulkan" if os.name == "nt" else "cpu"
@@ -137,6 +144,22 @@ def find_crispasr(cfg: Config) -> Optional[Path]:
         p = APP_DIR / "bin" / name
         if p.is_file():
             return p
+    return None
+
+
+def find_tinyasr_worker(cfg: Config) -> Optional[Path]:
+    if cfg.tinyasr_worker_path:
+        p = resolve_path(cfg.tinyasr_worker_path)
+        if p.is_file():
+            return p
+    names = ("tinyasr-worker.exe", "tinyasr-worker")
+    for base in (APP_DIR / "bin" / "tinyasr", BUNDLE_DIR / "bin" / "tinyasr",
+                 RESOURCE_DIR / "bin" / "tinyasr",
+                 RESOURCE_DIR / "windows" / "tinyasr-worker" / "target" / "release"):
+        for name in names:
+            p = base / name
+            if p.is_file():
+                return p
     return None
 
 
@@ -582,7 +605,7 @@ def _gpu_args(cfg: Config) -> list[str]:
 
 
 class SttEngine:
-    """Use a resident engine when preloaded; retain the one-shot CLI fallback."""
+    """Use TinyASR by default, with the existing CrispASR path as fallback."""
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -596,16 +619,24 @@ class SttEngine:
 
     def load(self) -> None:
         c = self.cfg
-        signature = (c.crispasr_path, c.stt_model, c.stt_lang, c.stt_backend, c.stt_extra_args,
+        signature = (c.stt_engine, c.crispasr_path, c.stt_model, c.stt_lang, c.stt_backend, c.stt_extra_args,
+                     c.tinyasr_worker_path, c.tinyasr_model, c.tinyasr_vad,
                      c.gpu_backend, c.gpu_device, c.stt_mode != "on-demand")
-        if self.local is not None and self._signature == signature:
+        local_error = getattr(self.local, "error", "") if self.local is not None else ""
+        if (self.local is not None and self._signature == signature and
+                not (isinstance(local_error, str) and local_error)):
             return
         self.close()
         if c.stt_mode == "on-demand" or not self.status()[0]:
             return
-        command = self._command()
+        if c.stt_engine == "tinyasr" and self._tiny_status()[0]:
+            command = self._tiny_command()
+            recognizer = TinyRecognizer
+        else:
+            command = self._command()
+            recognizer = LocalRecognizer
         self._signature = signature
-        self.local = LocalRecognizer(command)
+        self.local = recognizer(command)
         self.local.start()
 
     def close(self):
@@ -614,11 +645,39 @@ class SttEngine:
             server.close()
 
     def status(self) -> tuple[bool, str]:
+        if self.cfg.stt_engine == "tinyasr":
+            ok, why = self._tiny_status()
+            if ok:
+                return True, "ok"
+            # A complete legacy setup remains a usable fallback if a packaged
+            # TinyASR asset was removed or failed verification.
+            if self._crisp_status()[0]:
+                return True, "TinyASR unavailable; CrispASR fallback is active."
+            return False, why
+        return self._crisp_status()
+
+    def _tiny_status(self) -> tuple[bool, str]:
+        worker = find_tinyasr_worker(self.cfg)
+        if not worker:
+            return False, "TinyASR worker not found (Settings > Speech recognition)."
+        for label, name in (("TinyASR model", self.cfg.tinyasr_model),
+                            ("TinyASR VAD", self.cfg.tinyasr_vad)):
+            path = resolve_path(name)
+            if not path.is_file():
+                return False, f"{label} not found (Settings > Speech recognition)."
+        return True, "ok"
+
+    def _crisp_status(self) -> tuple[bool, str]:
         if not find_crispasr(self.cfg):
             return False, "CrispASR executable not found (Settings > CrispASR)."
         if not self.cfg.stt_model or not resolve_path(self.cfg.stt_model).is_file():
             return False, "Speech-recognition GGUF not found (Settings > Speech recognition)."
         return True, "ok"
+
+    def _tiny_command(self) -> list[str]:
+        return [str(find_tinyasr_worker(self.cfg)),
+                str(resolve_path(self.cfg.tinyasr_model)),
+                str(resolve_path(self.cfg.tinyasr_vad))]
 
     def _command(self) -> list[str]:
         c = self.cfg
@@ -637,20 +696,40 @@ class SttEngine:
     def transcribe(self, audio: np.ndarray) -> str:
         import soundfile as sf
         server = self.local
+        transient = None
+        if server is None and self.cfg.stt_engine == "tinyasr" and self._tiny_status()[0]:
+            # Preserve the "load on demand" setting for TinyASR too. The
+            # worker is short-lived in this mode, so no model process remains
+            # resident between recordings.
+            transient = TinyRecognizer(self._tiny_command())
+            transient.start()
+            server = transient
         if server is not None:
             text = server.transcribe(audio)
-            if server is not self.local:
+            if transient is not None:
+                transient.close()
+            elif server is not self.local:
                 # A settings change or shutdown retired this request. Do not
                 # start a new CLI process for the previous recording.
                 raise RuntimeError("Recognition stopped because the speech engine changed.")
             if text is not None:
                 return text
-        ok, why = self.status()
-        if not ok:
-            raise RuntimeError(why)
+        if isinstance(server, TinyRecognizer):
+            ok, why = self._crisp_status()
+            if not ok:
+                raise RuntimeError(server.error or why)
+        else:
+            ok, why = self.status()
+            if not ok:
+                raise RuntimeError(why)
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         wav = DATA_DIR / "_utterance.wav"
         sf.write(str(wav), audio, 16000, subtype="PCM_16")
+        # TinyASR is resident-only. If it failed after startup, use the
+        # one-shot CrispASR path when it is available instead of losing the
+        # lookup altogether.
+        if isinstance(server, TinyRecognizer) and not self._crisp_status()[0]:
+            raise RuntimeError(self.local.error if self.local is not None and self.local.error else why)
         cmd = self._command() + ["-f", str(wav)]
         r = _run(cmd, 180)
         if r.returncode != 0:

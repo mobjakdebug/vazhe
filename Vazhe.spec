@@ -60,17 +60,53 @@ ico = generated / 'Vazhe.ico'
 Image.frombytes('RGBA', (1024, 1024), bytes(bitmap.bits())).save(
     ico, sizes=[(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)])
 
-stt = root / 'persian-wav2vec2-v1-q8_0.gguf'
-with stt.open('rb') as f:
-    if hashlib.file_digest(f, 'sha256').hexdigest() != 'dcf2d32ebe651b75dcece2925d73524f4c044e9e2a1950f3ae6cb40f2b0d188e':
-        raise ValueError('Expected the complete Persian-meow Q8 recognition model.')
-defaults = dict(stt_model='models/stt/' + stt.name, stt_extra_args='-t 2 --no-flash-attn',
+tiny_worker = root / 'windows/tinyasr-worker/target/release/tinyasr-worker.exe'
+tiny_model = root / 'models/stt/fa.tzf'
+tiny_vad = root / 'models/stt/silero_vad.onnx'
+crisp_model = root / core.STT_FALLBACK_MODEL
+licenses = [root / 'third_party/silero-vad/LICENSE',
+            root / 'third_party/persian-wav2vec2/LICENSE',
+            root / 'third_party/yodas/CC-BY-3.0.txt', root / 'third_party/yodas/CC-BY-4.0.txt']
+for required in (tiny_worker, tiny_model, tiny_vad, crisp_model, *licenses):
+    if not required.is_file():
+        raise ValueError(f'Missing TinyASR build asset: {required}')
+with crisp_model.open('rb') as stream:
+    if crisp_model.stat().st_size != core.STT_QUANTS[core.STT_RELEASE_QUANT] or \
+            hashlib.file_digest(stream, 'sha256').hexdigest() != \
+            'f5ff18f58645ff9c617684aceab5732b406228fb624614b33bf527b82f1e7c64':
+        raise ValueError('Expected the verified Persian Q4_K CrispASR fallback model.')
+require_x64(tiny_worker)
+defaults = dict(stt_engine='tinyasr', stt_model=core.STT_FALLBACK_MODEL,
+                stt_quant=core.STT_RELEASE_QUANT, stt_backend='wav2vec2', stt_lang='fa',
+                gpu_backend='cpu',
+                tinyasr_worker_path='bin/tinyasr/tinyasr-worker.exe',
+                tinyasr_model='models/stt/fa.tzf', tinyasr_vad='models/stt/silero_vad.onnx',
+                stt_extra_args='',
                 max_record_seconds=6, hotkey='caps_lock', hotkey_mode='hold')
 (generated / 'defaults.json').write_text(json.dumps(defaults), encoding='utf-8')
-data = [(str(stt), 'bundled/models/stt'), (str(generated / 'defaults.json'), 'bundled'),
-        (str(root / 'data/words.json'), 'bundled'), (str(root / 'README.md'), 'bundled'),
-        (str(root / 'LICENSE'), 'bundled'),
-        (str(root / 'assets/*.svg'), 'assets')]
+data = [(str(tiny_worker), 'bundled/bin/tinyasr'),
+        (str(tiny_model), 'bundled/models/stt'), (str(tiny_vad), 'bundled/models/stt'),
+        (str(crisp_model), 'bundled/models/stt'),
+         (str(generated / 'defaults.json'), 'bundled'),
+         (str(root / 'data/words.json'), 'bundled'), (str(root / 'README.md'), 'bundled'),
+         (str(root / 'LICENSE'), 'bundled'), (str(root / 'THIRD_PARTY_NOTICES.md'), 'bundled'),
+          (str(root / 'third_party/silero-vad/LICENSE'), 'bundled/licenses/silero-vad'),
+          (str(root / 'third_party/persian-wav2vec2/LICENSE'), 'bundled/licenses/persian-wav2vec2'),
+          (str(root / 'third_party/yodas/CC-BY-3.0.txt'), 'bundled/licenses/yodas'),
+          (str(root / 'third_party/yodas/CC-BY-4.0.txt'), 'bundled/licenses/yodas'),
+          (str(root / 'assets/*.svg'), 'assets')]
+
+# The worker is a separate GPL component. Keep its complete corresponding
+# source, upstream license, and build manifest in every distributable.
+for source_root, bundle_root in ((root / 'third_party/tinyasr', 'bundled/tinyasr-source'),
+                                 (root / 'windows/tinyasr-worker', 'bundled/tinyasr-worker-source')):
+    for item in sorted(source_root.rglob('*')):
+        relative_item = item.relative_to(source_root)
+        if relative_item.parts and relative_item.parts[0] == 'target':
+            continue
+        if item.is_file():
+            relative = relative_item.parent.as_posix()
+            data.append((str(item), f'{bundle_root}/{relative}' if relative != '.' else bundle_root))
 for backend, directory in [('vulkan', root / 'bin/vulkan'), ('cpu', root / 'crispasr-windows-x86_64-cpu')]:
     engine = next(directory.rglob('crispasr.exe')).parent
     require_x64(engine / 'crispasr.exe')
@@ -95,9 +131,13 @@ print(f'Bundling {len(store)} words and {len(clips)} verified clips.', flush=Tru
 
 for pkg in ('numpy', 'pynput', 'soundfile', 'sounddevice', 'cffi', 'six', 'PySide6-Essentials', 'shiboken6'):
     dist = distribution(pkg)
-    for entry in dist.files or []:
-        if '.dist-info/' in str(entry) and entry.name.upper().startswith(('LICENSE', 'COPYING')):
-            data.append((str(dist.locate_file(entry)), 'licenses/' + pkg + '/' + str(entry.parent)))
+    license_entries = [entry for entry in dist.files or []
+                       if '.dist-info/' in str(entry) and entry.name.upper().startswith(('LICENSE', 'COPYING'))]
+    # Keep the license contents but flatten their original wheel paths. The
+    # legacy .NET standalone extractor has a 260-character path limit, and
+    # NumPy/Qt license trees can otherwise exceed it in a long LOCALAPPDATA.
+    for index, entry in enumerate(license_entries):
+        data.append((str(dist.locate_file(entry)), f'licenses/{pkg}/{index:03d}-{entry.name}'))
 
 a = Analysis([str(root / 'app.py')], pathex=[str(root)], binaries=[], datas=data,
              hiddenimports=['pynput.keyboard._win32', 'pynput.mouse._win32', 'pynput._util.win32', '_cffi_backend'],
