@@ -2,7 +2,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import core
@@ -52,17 +51,11 @@ class PackageTests(unittest.TestCase):
         self.assertTrue(engine.covers_dictionary(store))
         self.assertEqual(engine.synth(store.lookup('meaning').speech()[0]), word)
 
-    def test_device_selection_uses_machine_diagnostics_and_cpu_fallback(self):
-        for mode in ('vulkan', 'cpu'):
-            target = self.bundle / 'bin' / mode / 'crispasr.exe'
-            target.parent.mkdir(parents=True)
-            target.touch()
+    def test_missing_bundled_voice_does_not_require_or_download_crispasr(self):
         cfg = core.Config()
-        report = SimpleNamespace(returncode=0, stdout='', stderr='[0] igpu name=Vulkan0\n[1] gpu name=Vulkan1')
-        with patch.object(core, '_run', return_value=report):
-            core._select_bundled_engine(cfg)
-        self.assertEqual((cfg.gpu_backend, cfg.gpu_device), ('vulkan', 1))
-        with patch.object(core, '_run', side_effect=OSError()):
-            core._select_bundled_engine(cfg)
-        self.assertEqual(cfg.gpu_backend, 'cpu')
-        self.assertEqual(core.find_crispasr(cfg), self.bundle / 'bin/cpu/crispasr.exe')
+        engine = core.TtsEngine(cfg)
+        with patch.object(core, 'find_crispasr', return_value=None):
+            self.assertFalse(engine.is_cached('not-in-release'))
+            ok, message = engine.status()
+        self.assertFalse(ok)
+        self.assertIn('Premade voices', message)

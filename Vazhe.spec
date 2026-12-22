@@ -63,35 +63,23 @@ Image.frombytes('RGBA', (1024, 1024), bytes(bitmap.bits())).save(
 tiny_worker = root / 'windows/tinyasr-worker/target/release/tinyasr-worker.exe'
 tiny_model = root / 'models/stt/fa.tzf'
 tiny_vad = root / 'models/stt/silero_vad.onnx'
-crisp_model = root / core.STT_FALLBACK_MODEL
 licenses = [root / 'third_party/silero-vad/LICENSE',
-            root / 'third_party/persian-wav2vec2/LICENSE',
             root / 'third_party/yodas/CC-BY-3.0.txt', root / 'third_party/yodas/CC-BY-4.0.txt']
-for required in (tiny_worker, tiny_model, tiny_vad, crisp_model, *licenses):
+for required in (tiny_worker, tiny_model, tiny_vad, *licenses):
     if not required.is_file():
         raise ValueError(f'Missing TinyASR build asset: {required}')
-with crisp_model.open('rb') as stream:
-    if crisp_model.stat().st_size != core.STT_QUANTS[core.STT_RELEASE_QUANT] or \
-            hashlib.file_digest(stream, 'sha256').hexdigest() != \
-            'f5ff18f58645ff9c617684aceab5732b406228fb624614b33bf527b82f1e7c64':
-        raise ValueError('Expected the verified Persian Q4_K CrispASR fallback model.')
 require_x64(tiny_worker)
-defaults = dict(stt_engine='tinyasr', stt_model=core.STT_FALLBACK_MODEL,
-                stt_quant=core.STT_RELEASE_QUANT, stt_backend='wav2vec2', stt_lang='fa',
-                gpu_backend='cpu',
+defaults = dict(stt_mode='live',
                 tinyasr_worker_path='bin/tinyasr/tinyasr-worker.exe',
                 tinyasr_model='models/stt/fa.tzf', tinyasr_vad='models/stt/silero_vad.onnx',
-                stt_extra_args='',
                 max_record_seconds=6, hotkey='caps_lock', hotkey_mode='hold')
 (generated / 'defaults.json').write_text(json.dumps(defaults), encoding='utf-8')
 data = [(str(tiny_worker), 'bundled/bin/tinyasr'),
         (str(tiny_model), 'bundled/models/stt'), (str(tiny_vad), 'bundled/models/stt'),
-        (str(crisp_model), 'bundled/models/stt'),
          (str(generated / 'defaults.json'), 'bundled'),
          (str(root / 'data/words.json'), 'bundled'), (str(root / 'README.md'), 'bundled'),
          (str(root / 'LICENSE'), 'bundled'), (str(root / 'THIRD_PARTY_NOTICES.md'), 'bundled'),
           (str(root / 'third_party/silero-vad/LICENSE'), 'bundled/licenses/silero-vad'),
-          (str(root / 'third_party/persian-wav2vec2/LICENSE'), 'bundled/licenses/persian-wav2vec2'),
           (str(root / 'third_party/yodas/CC-BY-3.0.txt'), 'bundled/licenses/yodas'),
           (str(root / 'third_party/yodas/CC-BY-4.0.txt'), 'bundled/licenses/yodas'),
           (str(root / 'assets/*.svg'), 'assets')]
@@ -107,11 +95,6 @@ for source_root, bundle_root in ((root / 'third_party/tinyasr', 'bundled/tinyasr
         if item.is_file():
             relative = relative_item.parent.as_posix()
             data.append((str(item), f'{bundle_root}/{relative}' if relative != '.' else bundle_root))
-for backend, directory in [('vulkan', root / 'bin/vulkan'), ('cpu', root / 'crispasr-windows-x86_64-cpu')]:
-    engine = next(directory.rglob('crispasr.exe')).parent
-    require_x64(engine / 'crispasr.exe')
-    for item in [engine / 'crispasr.exe', engine / 'LICENSE', engine / 'THIRD_PARTY_NOTICES.txt', *engine.glob('*.dll')]:
-        data.append((str(item), 'bundled/bin/' + backend))
 
 # Only speech referenced by the dictionary belongs in a release. No microphone
 # recordings, session logs, machine-specific settings, or synthesis weights.
@@ -142,11 +125,6 @@ for pkg in ('numpy', 'pynput', 'soundfile', 'sounddevice', 'cffi', 'six', 'PySid
 a = Analysis([str(root / 'app.py')], pathex=[str(root)], binaries=[], datas=data,
              hiddenimports=['pynput.keyboard._win32', 'pynput.mouse._win32', 'pynput._util.win32', '_cffi_backend'],
              excludes=['tkinter', 'IPython', 'matplotlib', 'scipy', 'pandas', 'pytest', 'PIL', 'notebook'])
-# CrispASR runs out of its own directory; don't also ship identical copies
-# of its dependencies in the root of the Python runtime.
-engine_sources = {src for dest, src, _ in a.binaries if Path(dest).parts[:2] == ('bundled', 'bin')}
-a.binaries = [(dest, src, typ) for dest, src, typ in a.binaries
-              if src not in engine_sources or Path(dest).parent != Path('.')]
 pyz = PYZ(a.pure)
 options = dict(console=False, icon=str(ico), upx=False, strip=False)
 desktop = EXE(pyz, a.scripts, [], exclude_binaries=True, name='Vazhe', **options)
@@ -158,6 +136,14 @@ require_x64(Path(folder.name) / 'Vazhe.exe')
 payload = generated / 'Vazhe.zip'
 manifest = generated / 'manifest.txt'
 desktop_dir = Path(folder.name)
+release_files = [path.relative_to(desktop_dir).as_posix().lower() for path in desktop_dir.rglob('*') if path.is_file()]
+for forbidden in ('crispasr', 'persian-wav2vec2', '.gguf'):
+    if any(forbidden in name for name in release_files):
+        raise ValueError(f'Forbidden user release asset found: {forbidden}')
+if not any('/bundled/voices/' in '/' + name for name in release_files):
+    raise ValueError('Release is missing its premade voice clips.')
+if not any(name.endswith('/tinyasr-worker.exe') for name in release_files):
+    raise ValueError('Release is missing the TinyASR worker.')
 with zipfile.ZipFile(payload, 'w') as archive, manifest.open('w', encoding='utf-8') as out:
     for path in sorted(desktop_dir.rglob('*')):
         if not path.is_file():
@@ -168,9 +154,7 @@ with zipfile.ZipFile(payload, 'w') as archive, manifest.open('w', encoding='utf-
         with path.open('rb') as src:
             digest = hashlib.file_digest(src, 'sha256').hexdigest().upper()
         out.write(f'{digest} {name}\n')
-        # The Q8 weights save only ~5% with deflate, but cost seconds to inflate.
-        method = zipfile.ZIP_STORED if path.suffix == '.gguf' else zipfile.ZIP_DEFLATED
-        archive.write(path, name, compress_type=method, compresslevel=4)
+        archive.write(path, name, compress_type=zipfile.ZIP_DEFLATED, compresslevel=4)
 compiler = Path(os.environ['SystemRoot']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 standalone = generated / 'Vazhe-Standalone.exe'
 subprocess.run([str(compiler), '/nologo', '/target:winexe', '/platform:x64', '/optimize+',

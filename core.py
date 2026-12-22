@@ -1,7 +1,7 @@
 """core.py - Vazhe core logic (no GUI).
 
-Persian text normalisation, the word store, matching, speech-to-text
-(TinyASR/CrispASR), text-to-speech (CrispASR + Chatterbox GGUF) and audio I/O.
+Persian text normalisation, the word store, matching, TinyASR speech-to-text,
+text-to-speech (premade clips, or developer-side CrispASR + Chatterbox GGUF) and audio I/O.
 """
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from live_asr import LocalRecognizer
 from tiny_asr import TinyRecognizer
 
 # PyInstaller's one-file extraction directory is temporary. Keep the shipped
@@ -38,10 +37,6 @@ CACHE_DIR = DATA_DIR / "tts_cache"
 CONFIG_PATH = DATA_DIR / "config.json"
 WORDS_PATH = DATA_DIR / "words.json"
 
-STT_REPO = "officialmobai/Persian-meow"
-STT_QUANTS = {"q8_0": 373303584, "q5_k": 259860768, "q4_k": 222046496}
-STT_RELEASE_QUANT = "q4_k"
-STT_FALLBACK_MODEL = f"models/stt/persian-wav2vec2-v1-{STT_RELEASE_QUANT}.gguf"
 TTS_REPO = "mazrba/Chatterbox-TTS-Persian-gguf"
 TTS_T3_FILE = "chatterbox-t3-fa-f16.gguf"
 TTS_S3GEN_FILE = "chatterbox-s3gen-q8_0.gguf"
@@ -57,12 +52,6 @@ CRISPASR_RELEASE_API = "https://api.github.com/repos/CrispStrobe/CrispASR/releas
 @dataclass
 class Config:
     # speech recognition
-    stt_engine: str = "tinyasr"          # tinyasr | crispasr
-    stt_model: str = ""                   # path to a speech-recognition .gguf
-    stt_backend: str = "wav2vec2"         # omniasr | wav2vec2 | auto-detect
-    stt_lang: str = "fa"
-    stt_extra_args: str = ""
-    stt_quant: str = "q8_0"
     stt_mode: str = "live"              # live | warm (on release) | on-demand
     tinyasr_worker_path: str = "bin/tinyasr/tinyasr-worker.exe"
     tinyasr_model: str = "models/stt/fa.tzf"
@@ -103,8 +92,15 @@ class Config:
                     setattr(cfg, k, v)
         except Exception:
             pass
-        if PACKAGED and not cfg.crispasr_path:
-            _select_bundled_engine(cfg)
+        if PACKAGED:
+            # Packaged users receive premade clips, never the developer's
+            # CrispASR executable or synthesis models. Ignore legacy settings
+            # which could otherwise change the names used to find those clips.
+            cfg.t3_path = f"models/tts/{TTS_T3_FILE}"
+            cfg.s3gen_path = f"models/tts/{TTS_S3GEN_FILE}"
+            cfg.tts_extra_args = ""
+            cfg.tts_strip_diacritics = True
+            cfg.speak_word_first = False
         return cfg
 
     def save(self) -> None:
@@ -557,44 +553,8 @@ class Player:
 
 
 # --------------------------------------------------------------------------
-# Speech to text (CrispASR)
+# Speech to text (TinyASR only)
 # --------------------------------------------------------------------------
-def parse_transcript(out: str) -> str:
-    """Pull the spoken text out of crispasr's stdout (drops banners and timestamps)."""
-    lines = []
-    for ln in out.splitlines():
-        ln = ln.strip()
-        if not ln or ln.lower().startswith(("crispasr:", "whisper_", "ggml_", "main:", "system_info", "[info]")):
-            continue
-        ln = re.sub(r"^\[[^\]]*-->[^\]]*\]\s*", "", ln)
-        if ln:
-            lines.append(ln)
-    return " ".join(lines).strip()
-
-
-def _run(cmd: list, timeout: int):
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=timeout, creationflags=flags)
-
-
-def _select_bundled_engine(cfg: Config) -> None:
-    """Select a discrete Vulkan device if present, then integrated, then CPU."""
-    exe = BUNDLE_DIR / "bin/vulkan/crispasr.exe"
-    build = "cpu"
-    if exe.is_file():
-        try:
-            r = _run([str(exe), "--diagnostics"], 6)
-            devices = re.findall(r"\]\s+(gpu|igpu)\s+name=Vulkan(\d+)", r.stdout + r.stderr)
-            if not r.returncode and devices:
-                build = "vulkan"
-                cfg.gpu_device = int(min(devices, key=lambda item: item[0] != "gpu")[1])
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    cfg.gpu_backend = cfg.crispasr_build = build
-    cfg.crispasr_path = f"bin/{build}/crispasr.exe"
-
-
 def _gpu_args(cfg: Config) -> list[str]:
     args = []
     if cfg.gpu_backend != "auto":
@@ -605,11 +565,11 @@ def _gpu_args(cfg: Config) -> list[str]:
 
 
 class SttEngine:
-    """Use TinyASR by default, with the existing CrispASR path as fallback."""
+    """Run the bundled TinyASR worker as the only speech recognizer."""
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.local: Optional[LocalRecognizer] = None
+        self.local: Optional[TinyRecognizer] = None
         self._signature = None
 
     @property
@@ -619,9 +579,8 @@ class SttEngine:
 
     def load(self) -> None:
         c = self.cfg
-        signature = (c.stt_engine, c.crispasr_path, c.stt_model, c.stt_lang, c.stt_backend, c.stt_extra_args,
-                     c.tinyasr_worker_path, c.tinyasr_model, c.tinyasr_vad,
-                     c.gpu_backend, c.gpu_device, c.stt_mode != "on-demand")
+        signature = (c.tinyasr_worker_path, c.tinyasr_model, c.tinyasr_vad,
+                     c.stt_mode != "on-demand")
         local_error = getattr(self.local, "error", "") if self.local is not None else ""
         if (self.local is not None and self._signature == signature and
                 not (isinstance(local_error, str) and local_error)):
@@ -629,14 +588,9 @@ class SttEngine:
         self.close()
         if c.stt_mode == "on-demand" or not self.status()[0]:
             return
-        if c.stt_engine == "tinyasr" and self._tiny_status()[0]:
-            command = self._tiny_command()
-            recognizer = TinyRecognizer
-        else:
-            command = self._command()
-            recognizer = LocalRecognizer
+        command = self._tiny_command()
         self._signature = signature
-        self.local = recognizer(command)
+        self.local = TinyRecognizer(command)
         self.local.start()
 
     def close(self):
@@ -645,16 +599,7 @@ class SttEngine:
             server.close()
 
     def status(self) -> tuple[bool, str]:
-        if self.cfg.stt_engine == "tinyasr":
-            ok, why = self._tiny_status()
-            if ok:
-                return True, "ok"
-            # A complete legacy setup remains a usable fallback if a packaged
-            # TinyASR asset was removed or failed verification.
-            if self._crisp_status()[0]:
-                return True, "TinyASR unavailable; CrispASR fallback is active."
-            return False, why
-        return self._crisp_status()
+        return self._tiny_status()
 
     def _tiny_status(self) -> tuple[bool, str]:
         worker = find_tinyasr_worker(self.cfg)
@@ -667,37 +612,15 @@ class SttEngine:
                 return False, f"{label} not found (Settings > Speech recognition)."
         return True, "ok"
 
-    def _crisp_status(self) -> tuple[bool, str]:
-        if not find_crispasr(self.cfg):
-            return False, "CrispASR executable not found (Settings > CrispASR)."
-        if not self.cfg.stt_model or not resolve_path(self.cfg.stt_model).is_file():
-            return False, "Speech-recognition GGUF not found (Settings > Speech recognition)."
-        return True, "ok"
-
     def _tiny_command(self) -> list[str]:
         return [str(find_tinyasr_worker(self.cfg)),
                 str(resolve_path(self.cfg.tinyasr_model)),
                 str(resolve_path(self.cfg.tinyasr_vad))]
 
-    def _command(self) -> list[str]:
-        c = self.cfg
-        cmd = [str(find_crispasr(c)), "-m", str(resolve_path(c.stt_model))] + _gpu_args(c)
-        if c.stt_backend and c.stt_backend != "auto-detect":
-            cmd += ["--backend", c.stt_backend]
-        if c.stt_lang.strip():
-            cmd += ["-l", c.stt_lang.strip()]
-        # Do not let CrispASR fetch an extra punctuation model implicitly.
-        # Persian dictionary matching does not need punctuation restoration.
-        cmd.append("--no-punctuation")
-        if c.stt_extra_args.strip():
-            cmd += shlex.split(c.stt_extra_args)
-        return cmd
-
     def transcribe(self, audio: np.ndarray) -> str:
-        import soundfile as sf
         server = self.local
         transient = None
-        if server is None and self.cfg.stt_engine == "tinyasr" and self._tiny_status()[0]:
+        if server is None and self._tiny_status()[0]:
             # Preserve the "load on demand" setting for TinyASR too. The
             # worker is short-lived in this mode, so no model process remains
             # resident between recordings.
@@ -714,38 +637,32 @@ class SttEngine:
                 raise RuntimeError("Recognition stopped because the speech engine changed.")
             if text is not None:
                 return text
-        if isinstance(server, TinyRecognizer):
-            ok, why = self._crisp_status()
-            if not ok:
-                raise RuntimeError(server.error or why)
-        else:
-            ok, why = self.status()
-            if not ok:
-                raise RuntimeError(why)
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        wav = DATA_DIR / "_utterance.wav"
-        sf.write(str(wav), audio, 16000, subtype="PCM_16")
-        # TinyASR is resident-only. If it failed after startup, use the
-        # one-shot CrispASR path when it is available instead of losing the
-        # lookup altogether.
-        if isinstance(server, TinyRecognizer) and not self._crisp_status()[0]:
-            raise RuntimeError(self.local.error if self.local is not None and self.local.error else why)
-        cmd = self._command() + ["-f", str(wav)]
-        r = _run(cmd, 180)
-        if r.returncode != 0:
-            tail = (r.stderr or r.stdout or "").strip().splitlines()[-4:]
-            raise RuntimeError("CrispASR (recognition) failed: " + " | ".join(tail))
-        return parse_transcript(r.stdout)
+        if server is not None and server.error:
+            raise RuntimeError(server.error)
+        ok, why = self.status()
+        raise RuntimeError(why if not ok else "TinyASR recognition failed.")
 
 
 # --------------------------------------------------------------------------
-# Text to speech (CrispASR + Chatterbox Persian GGUF)
+# Developer-side process helpers (used only when generating missing voices)
+# --------------------------------------------------------------------------
+def _run(cmd: list, timeout: int):
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=timeout, creationflags=flags)
+
+
+# --------------------------------------------------------------------------
+# Text to speech (premade release clips or developer-side CrispASR + GGUF)
 # --------------------------------------------------------------------------
 class TtsEngine:
     def __init__(self, cfg: Config):
         self.cfg = cfg
 
     def status(self) -> tuple[bool, str]:
+        if PACKAGED:
+            return False, ("This word has no bundled voice clip. Premade voices are included for the release dictionary; "
+                           "new speech can only be generated in a developer build.")
         exe = find_crispasr(self.cfg)
         if not exe:
             return False, "CrispASR executable not found (Settings > Speech synthesis)."
@@ -902,12 +819,6 @@ def hf_download(repo: str, filename: str, dest_dir: Path, log: Callable[[str], N
     url = f"https://huggingface.co/{repo}/resolve/{data['sha']}/{urllib.parse.quote(filename)}"
     return _download(url, dest_dir / Path(filename).name, log,
                      expected_size=size, expected_sha256=lfs.get("sha256"))
-
-
-def download_stt(dest: Path, log: Callable[[str], None], quant: str = "q8_0") -> Path:
-    if quant not in STT_QUANTS:
-        raise ValueError(f"Unsupported Persian recognition quantization: {quant}")
-    return hf_download(STT_REPO, f"persian-wav2vec2-v1-{quant}.gguf", dest, log)
 
 
 def download_tts(dest: Path, log: Callable[[str], None]) -> None:

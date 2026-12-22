@@ -13,8 +13,7 @@ An offline Persian dictionary for Windows. Say «دوش» to hear «دیشب», 
 
 Open `Vazhe-Standalone.exe`, or unzip `Vazhe-Windows-x64.zip` and run
 `Vazhe.exe` inside the folder. The single file unpacks once per version.
-Both builds include TinyASR, the offline CrispASR fallback model, and spoken
-answers for 124 words.
+Both builds include TinyASR and premade spoken answers for 124 words.
 
 Wait for **Live ready**. Hold **Caps Lock** while speaking and release it to
 hear the answer. You can also click the microphone to start and stop.
@@ -34,12 +33,11 @@ Synonym to word** to practice just the reverse direction.
 ```
 
 You can say either «شایستگی» or «لیاقت». New entries work as text immediately.
-For new audio, use **Settings → Speech synthesis** to download the two voice
-models (about 1.5 GB), then select **Pre-generate all speech**.
+Premade audio is included for the release dictionary. New speech can be
+generated with the developer-side CrispASR tools, but is not required by users.
 
 The Windows builds share settings and dictionary edits in `%LOCALAPPDATA%\Vazhe`.
-Live recognition runs on this PC. On-demand recognition and the command-line
-fallback save the last recording as `data\_utterance.wav` under that folder.
+Live recognition runs locally on this PC with TinyASR.
 
 ## Building on Windows
 
@@ -53,20 +51,19 @@ cargo build --release --locked --manifest-path windows/tinyasr-worker/Cargo.toml
 python -m PyInstaller --noconfirm Vazhe.spec
 ```
 
-`prepare.py` downloads and verifies the Persian TinyASR model, Silero VAD, the
-Q4 CrispASR fallback model, and both CrispASR speech engines. The build uses the
-dictionary and voice clips in `data/`. The two Windows builds go in `dist/`.
+`prepare.py` downloads and verifies the Persian TinyASR model and Silero VAD.
+The build uses the dictionary and voice clips in `data/`. The two Windows
+builds go in `dist/`.
 Run `windows\smoke.ps1` to test both with a temporary profile.
 
-Recognition defaults to [TinyASR](https://github.com/dkaraush/tinyasr) with its
-Persian `fa.tzf` model and bundled Silero VAD. The existing
-[CrispASR](https://github.com/CrispStrobe/CrispASR) + Persian Wav2Vec2 GGUF path
-remains available in Settings as a fallback/alternative; a compact Q4 Persian
-model is bundled so fallback also works offline. TinyASR's source and
+Recognition uses only [TinyASR](https://github.com/dkaraush/tinyasr) with its
+Persian `fa.tzf` model and bundled Silero VAD. User releases contain no
+CrispASR executables or old Persian STT GGUF models. CrispASR remains available
+on the developer machine for generating premade voices. TinyASR's source and
 GPL-3.0-or-later license, the worker's corresponding source, and third-party
 notices are included in the Windows builds under `bundled/`. The notices cover
-the TinyASR model's stated YODAS v3 training-data attribution, the Silero VAD
-MIT license, and the CrispASR fallback model's MIT attribution.
+the TinyASR model's stated YODAS v3 training-data attribution and the Silero
+VAD MIT license.
 The voices were generated with [Persian Chatterbox](https://huggingface.co/mazrba/Chatterbox-TTS-Persian-gguf).
 
 ## License

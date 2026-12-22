@@ -14,8 +14,8 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QPainter,
+from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QPainter,
                            QPen, QPixmap, QTextOption)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 import core
-from core import (APP_DIR, MODELS_DIR, Config, MatchResult, Player, Recorder, SttEngine, TtsEngine,
+from core import (APP_DIR, Config, MatchResult, Player, Recorder, SttEngine, TtsEngine,
                   WordStore)
 
 # ------------------------------------------------------------------ theme
@@ -263,10 +263,7 @@ class Pipeline(QObject):
             next_decode = time.monotonic() + .05
             if not server.ready:
                 continue
-            # TinyASR is genuinely incremental: feed the growing turn so it
-            # can retain committed words. CrispASR keeps the old two-second
-            # preview window because each request is independently decoded.
-            window = self.rec.snapshot() if isinstance(server, core.TinyRecognizer) else self.rec.snapshot(seconds=2)
+            window = self.rec.snapshot()
             audio = core.trim_silence(window)
             if len(audio) < 2880 or stop.is_set():
                 continue
@@ -324,14 +321,9 @@ class Pipeline(QObject):
         self._warmup.stop()
         if server is None:
             self.engine_status.emit("On demand" if self.cfg.stt_mode == "on-demand" else "")
-        elif server.error and not server.ready and self.cfg.stt_engine == "tinyasr" and self.stt._crisp_status()[0]:
-            self._warmup.stop()
-            self.engine_status.emit("CrispASR fallback")
         elif server.error and not server.ready:
             self._warmup.stop()
             self.engine_status.emit("Recognition engine error")
-        elif self.cfg.stt_engine == "tinyasr" and not self.stt._tiny_status()[0]:
-            self.engine_status.emit("CrispASR fallback")
         elif server.ready:
             self.engine_status.emit("Live ready" if self.cfg.stt_mode == "live" else "Preloaded")
         else:
@@ -992,77 +984,22 @@ class SettingsPage(QWidget):
         outer.addWidget(self.dl_status)
 
         # ---- speech recognition
-        self.stt_model = QLineEdit()
-        b1 = QPushButton("Browse...")
-        b1.clicked.connect(lambda: self.pick_file(self.stt_model, "GGUF (*.gguf)"))
-        self.stt_backend = QComboBox()
-        self.stt_backend.addItems(["omniasr", "wav2vec2", "auto-detect"])
-        self.stt_engine = QComboBox()
-        self.stt_engine.addItem("TinyASR (Persian, ~40 MB)", "tinyasr")
-        self.stt_engine.addItem("CrispASR / Wav2Vec2", "crispasr")
-        self.stt_lang = QLineEdit()
-        self.stt_args = QLineEdit()
-        self.stt_args.setPlaceholderText("optional extra CrispASR flags")
         self.stt_mode = QComboBox()
         self.stt_mode.addItem("Live preview + fast final match", "live")
         self.stt_mode.addItem("Fast final match only", "warm")
         self.stt_mode.addItem("Load on demand", "on-demand")
-        self.stt_quant = QComboBox()
-        for quant, size in core.STT_QUANTS.items():
-            self.stt_quant.addItem(f"{quant.upper()} (~{size / 1e6:.0f} MB)", quant)
-        b_dl = QPushButton("Download model")
-        b_dl.clicked.connect(self.dl_stt)
         self.section("Speech recognition", [
-            ("Engine", self.stt_engine, "TinyASR is the bundled lightweight Persian recognizer. CrispASR remains available as a fallback."),
-            ("Recognition", self.stt_mode, "Live and fast modes keep the model in memory. Only the final match plays audio."),
-            ("Model", self.hbox(self.stt_model, b1), None),
-            ("Backend", self.stt_backend, None),
-            ("Language", self.stt_lang, "Use fa for Persian."), ("Extra args", self.stt_args, None),
-            ("Persian model", self.hbox(self.stt_quant, b_dl), "officialmobai/Persian-meow · Q8 has the highest precision. Q5 and Q4 use less space.")])
+            ("Engine", label("TinyASR · Persian · offline"), None),
+            ("Recognition", self.stt_mode, "Live and fast modes keep TinyASR loaded. Only the final match plays audio.")])
 
         # ---- tts
-        self.exe = QLineEdit()
-        b2 = QPushButton("Browse...")
-        b2.clicked.connect(lambda: self.pick_file(self.exe, "Executable (*)"))
-        b2b = QPushButton("Releases")
-        b2b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(core.CRISPASR_RELEASES)))
-        self.engine_build = QComboBox()
-        self.engine_build.addItem("Vulkan GPU (Windows/Linux x64)", "vulkan")
-        self.engine_build.addItem("CPU", "cpu")
-        b2c = QPushButton("Download engine")
-        b2c.clicked.connect(self.dl_exe)
-        self.gpu_backend = QComboBox()
-        self.gpu_backend.addItem("Auto", "auto")
-        self.gpu_backend.addItem("Vulkan", "vulkan")
-        self.gpu_backend.addItem("CPU (no GPU)", "cpu")
-        self.gpu_device = QSpinBox()
-        self.gpu_device.setRange(0, 31)
-        self.t3 = QLineEdit()
-        b3 = QPushButton("Browse...")
-        b3.clicked.connect(lambda: self.pick_file(self.t3, "GGUF (*.gguf)"))
-        self.s3 = QLineEdit()
-        b4 = QPushButton("Browse...")
-        b4.clicked.connect(lambda: self.pick_file(self.s3, "GGUF (*.gguf)"))
-        self.extra = QLineEdit()
-        self.extra.setPlaceholderText("optional extra CrispASR flags")
-        self.strip = QCheckBox("Strip diacritics before speaking (recommended)")
-        self.wordfirst = QCheckBox("Say the word before its synonym")
-        b_dl2 = QPushButton("Download / repair voice models")
-        b_dl2.clicked.connect(self.dl_tts)
         b_pre = QPushButton("Pre-generate all speech")
         b_pre.clicked.connect(pipe.pregenerate)
         b_clr = QPushButton("Clear speech cache")
         b_clr.clicked.connect(lambda: flash(f"Removed {pipe.tts.clear_cache()} cached clips"))
-        self.section("CrispASR engine", [
-            ("Executable", self.hbox(self.exe, b2, b2b), None),
-            ("Engine build", self.hbox(self.engine_build, b2c), "Vulkan needs a compatible graphics driver. Models are separate."),
-            ("Compute", self.gpu_backend, None),
-            ("GPU device", self.gpu_device, "Run crispasr --diagnostics to find your GPU number.")])
         self.section("Speech synthesis", [
-            ("T3 model", self.hbox(self.t3, b3), "Persian T3 F16 converts text to speech tokens (1.14 GB)."),
-            ("S3Gen model", self.hbox(self.s3, b4), "S3Gen Q8 turns tokens into audio (365 MB). Both models are needed only for new speech."),
-            ("Extra args", self.extra, None), ("", self.strip, None), ("", self.wordfirst, None),
-            ("", b_dl2, None), ("Speech cache", self.hbox(b_pre, b_clr), None)])
+            ("Voices", label("Premade offline voices included with this release."), None),
+            ("Speech cache", self.hbox(b_pre, b_clr), None)])
 
         # ---- audio
         self.in_dev = QComboBox()
@@ -1104,15 +1041,12 @@ class SettingsPage(QWidget):
         self.col.addStretch()
 
         self.load_values()
-        for w in (self.stt_model, self.stt_lang, self.stt_args, self.exe, self.t3, self.s3, self.extra):
-            w.editingFinished.connect(self.save)
-        for w in (self.stt_engine, self.stt_backend, self.stt_mode, self.stt_quant, self.engine_build, self.gpu_backend,
+        for w in (self.stt_mode,
                   self.in_dev, self.out_dev, self.key, self.mode, self.direction):
             w.currentIndexChanged.connect(self.save)
-        for w in (self.strip, self.wordfirst, self.fuzzy):
+        for w in (self.fuzzy,):
             w.toggled.connect(self.save)
         self.maxsec.valueChanged.connect(self.save)
-        self.gpu_device.valueChanged.connect(self.save)
         self.thr.valueChanged.connect(self.save)
         self._loading = False
         pipe.progress.connect(self.dl_status.setText)
@@ -1160,12 +1094,6 @@ class SettingsPage(QWidget):
             edit.setText(core.rel_path(p))
             self.save()
 
-    def pick_dir(self, edit: QLineEdit):
-        p = QFileDialog.getExistingDirectory(self, "Choose model folder", str(MODELS_DIR if MODELS_DIR.exists() else APP_DIR))
-        if p:
-            edit.setText(core.rel_path(p))
-            self.save()
-
     # -- values <-> cfg
     def _scan_devices(self):
         inputs, outputs = core.list_devices("input"), core.list_devices("output")
@@ -1191,22 +1119,7 @@ class SettingsPage(QWidget):
 
     def load_values(self):
         c = self.cfg
-        self.stt_model.setText(c.stt_model)
-        self.stt_engine.setCurrentIndex(max(0, self.stt_engine.findData(c.stt_engine)))
-        self.stt_backend.setCurrentText(c.stt_backend)
         self.stt_mode.setCurrentIndex(max(0, self.stt_mode.findData(c.stt_mode)))
-        self.stt_quant.setCurrentIndex(max(0, self.stt_quant.findData(c.stt_quant)))
-        self.stt_lang.setText(c.stt_lang)
-        self.stt_args.setText(c.stt_extra_args)
-        self.exe.setText(c.crispasr_path)
-        self.engine_build.setCurrentIndex(max(0, self.engine_build.findData(c.crispasr_build)))
-        self.gpu_backend.setCurrentIndex(max(0, self.gpu_backend.findData(c.gpu_backend)))
-        self.gpu_device.setValue(c.gpu_device)
-        self.t3.setText(c.t3_path)
-        self.s3.setText(c.s3gen_path)
-        self.extra.setText(c.tts_extra_args)
-        self.strip.setChecked(c.tts_strip_diacritics)
-        self.wordfirst.setChecked(c.speak_word_first)
         for combo, name in ((self.in_dev, c.input_device), (self.out_dev, c.output_device)):
             if name and combo.findData(name) < 0:
                 combo.addItem(f"{name} (disconnected)", name)
@@ -1223,22 +1136,7 @@ class SettingsPage(QWidget):
         if self._loading:
             return
         c = self.cfg
-        c.stt_model = self.stt_model.text().strip()
-        c.stt_engine = self.stt_engine.currentData()
-        c.stt_backend = self.stt_backend.currentText()
         c.stt_mode = self.stt_mode.currentData()
-        c.stt_quant = self.stt_quant.currentData()
-        c.stt_lang = self.stt_lang.text().strip()
-        c.stt_extra_args = self.stt_args.text()
-        c.crispasr_path = self.exe.text().strip()
-        c.crispasr_build = self.engine_build.currentData()
-        c.gpu_backend = self.gpu_backend.currentData()
-        c.gpu_device = self.gpu_device.value()
-        c.t3_path = self.t3.text().strip()
-        c.s3gen_path = self.s3.text().strip()
-        c.tts_extra_args = self.extra.text()
-        c.tts_strip_diacritics = self.strip.isChecked()
-        c.speak_word_first = self.wordfirst.isChecked()
         c.input_device = self.in_dev.currentData() or ""
         c.output_device = self.out_dev.currentData() or ""
         c.max_record_seconds = self.maxsec.value()
@@ -1252,58 +1150,10 @@ class SettingsPage(QWidget):
         self.changed.emit()
 
     # -- downloads
-    def dl_stt(self):
-        quant = self.cfg.stt_quant
-
-        def go():
-            try:
-                p = core.download_stt(MODELS_DIR / "stt", self.pipe.progress.emit, quant)
-                self.cfg.stt_model = core.rel_path(p)
-                self.cfg.stt_engine = "crispasr"
-                self.cfg.stt_backend = "wav2vec2"
-                self.cfg.save()
-                self.refresh.emit()
-                self.pipe.progress.emit("Speech model ready: " + p.name)
-            except Exception as e:
-                self.pipe.error.emit(f"Download failed: {e}")
-        threading.Thread(target=go, daemon=True).start()
-
-    def dl_exe(self):
-        build = self.cfg.crispasr_build
-
-        def go():
-            try:
-                p = core.download_crispasr(APP_DIR / "bin" / build, self.pipe.progress.emit, build)
-                result = core._run([str(p), "--version"], 30)
-                if result.returncode != 0:
-                    raise RuntimeError(f"The {build} engine could not start (exit {result.returncode}). "
-                                       "Check your GPU driver or select the CPU build. Previous engine kept.")
-                self.cfg.crispasr_path = core.rel_path(p)
-                self.cfg.gpu_backend = "vulkan" if build == "vulkan" else "cpu"
-                self.cfg.save()
-                self.refresh.emit()
-                self.pipe.progress.emit(f"CrispASR {build} ready (engine only; models unchanged).")
-            except Exception as e:
-                self.pipe.error.emit(f"Download failed: {e}")
-        threading.Thread(target=go, daemon=True).start()
-
     def _reload(self):
         self._loading = True
         self.load_values()
         self._loading = False
-
-    def dl_tts(self):
-        def go():
-            try:
-                core.download_tts(MODELS_DIR / "tts", self.pipe.progress.emit)
-                self.cfg.t3_path = f"models/tts/{core.TTS_T3_FILE}"
-                self.cfg.s3gen_path = f"models/tts/{core.TTS_S3GEN_FILE}"
-                self.cfg.save()
-                self.refresh.emit()
-                self.pipe.progress.emit("Voice models ready in models/tts")
-            except Exception as e:
-                self.pipe.error.emit(f"Download failed: {e}")
-        threading.Thread(target=go, daemon=True).start()
 
 
 # ------------------------------------------------------------------ window
@@ -1443,21 +1293,14 @@ class MainWindow(QMainWindow):
         scroll.verticalScrollBar().setValue(top - 62)
 
     def update_compute(self):
-        backend = self.cfg.gpu_backend
-        self.compute.setText({"vulkan": f"Vulkan · GPU {self.cfg.gpu_device}", "cpu": "CPU"}.get(backend, "Auto compute"))
+        self.compute.setText("TinyASR · CPU")
 
     def flash(self, text: str, error: bool = False):
         self.problem_field = None
         summary = text
         if error:
-            for prefix, field in (("T3 ", self.settings.t3), ("S3Gen ", self.settings.s3),
-                                  ("CrispASR executable", self.settings.exe), ("Speech-recognition", self.settings.stt_model)):
-                if text.startswith(prefix):
-                    self.problem_field = field
-                    summary = text.split(" (Settings")[0]
-                    if "incomplete or corrupt" in text:
-                        summary = f"Voice playback unavailable. Choose a complete {prefix.strip()} model."
-                    break
+            if text.startswith("TinyASR"):
+                summary = text.split(" (Settings")[0]
         setup = self.problem_field is not None
         self.fix.setVisible(setup)
         self.notice.setProperty("kind", "setup" if setup else "error" if error else "info")
@@ -1514,10 +1357,6 @@ def check_package(app):
     if app.windowIcon().pixmap(32, 32).isNull():
         return 10
     cfg, store = Config.load(), WordStore()
-    cfg.crispasr_path = 'bin/cpu/crispasr.exe'
-    cfg.gpu_backend = cfg.crispasr_build = 'cpu'
-    if not core.resolve_path(cfg.stt_model).is_file():
-        return 16
     pipe = Pipeline(cfg, store)
     page = HomePage(pipe, cfg)
     try:
@@ -1540,32 +1379,6 @@ def check_package(app):
             time.sleep(.05)
         if not server.ready:
             return 15
-        # Exercise the offline fallback too. A bundled CrispASR executable
-        # without its Persian model would pass startup tests but not be a
-        # usable recovery path if TinyASR fails.
-        pipe.stt.close()
-        cfg.stt_engine = 'crispasr'
-        cfg.stt_model = core.STT_FALLBACK_MODEL
-        cfg.stt_backend = 'wav2vec2'
-        cfg.gpu_backend = cfg.crispasr_build = 'cpu'
-        pipe.stt.load()
-        server = pipe.stt.local
-        if server is None:
-            return 17
-        deadline = time.monotonic() + 90
-        while server.starting and time.monotonic() < deadline:
-            app.processEvents()
-            time.sleep(.05)
-        if not server.ready:
-            return 18
-        # Use a phrase rather than the shortest single-word clip so the
-        # fallback test remains meaningful across quantization differences.
-        clip_text = store.speech_items(cfg)[3]
-        clip_path = pipe.tts._cache_path(pipe.tts._prepared(clip_text))
-        samples, rate = sf.read(str(clip_path), dtype='float32')
-        samples = core.resample(np.asarray(samples, dtype=np.float32), rate)
-        if not pipe.stt.transcribe(samples).strip():
-            return 19
         return 0
     finally:
         pipe.stt.close()

@@ -2,7 +2,6 @@ import hashlib
 import io
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -26,6 +25,22 @@ class DownloadTests(unittest.TestCase):
         self.dest = Path(self.tmp.name) / "model.gguf"
         self.payload = b"GGUF-complete-test-file"
         self.sha256 = hashlib.sha256(self.payload).hexdigest()
+
+    def test_recognition_status_requires_only_tinyasr_assets(self):
+        cfg = core.Config()
+        with patch.object(core, "find_tinyasr_worker", return_value=Path("worker.exe")), \
+                patch.object(core, "resolve_path", side_effect=[Path("model.tzf"), Path("vad.onnx")]), \
+                patch("pathlib.Path.is_file", return_value=True):
+            self.assertEqual(core.SttEngine(cfg).status(), (True, "ok"))
+
+    def test_recognition_does_not_fall_back_when_tinyasr_worker_fails(self):
+        cfg = core.Config()
+        server = SimpleNamespace(error="worker failed", transcribe=lambda _: None)
+        engine = core.SttEngine(cfg)
+        engine.local = server
+        with patch.object(engine, "status", return_value=(True, "ok")):
+            with self.assertRaisesRegex(RuntimeError, "worker failed"):
+                engine.transcribe(np.zeros(8000, dtype=np.float32))
 
     def download(self, response, **kwargs):
         with patch("urllib.request.urlopen", return_value=response):
@@ -101,98 +116,17 @@ class DownloadTests(unittest.TestCase):
         download.assert_called_once_with("https://huggingface.co/owner/repo/resolve/fixed-revision/sub/model.gguf",
                                          self.dest, log, expected_size=12, expected_sha256=self.sha256)
 
-    def test_stt_download_selects_only_one_quantization(self):
-        with patch.object(core, "hf_download") as download:
-            log = lambda _: None
-            core.download_stt(self.dest.parent, log, "q5_k")
-        download.assert_called_once_with("officialmobai/Persian-meow", "persian-wav2vec2-v1-q5_k.gguf",
-                                         self.dest.parent, log)
-
-    def test_unknown_stt_quantization_does_not_download(self):
-        with patch.object(core, "hf_download") as download, self.assertRaises(ValueError):
-            core.download_stt(self.dest.parent, lambda _: None, "invalid")
-        download.assert_not_called()
-
-    def test_release_fallback_is_pinned_to_smallest_persian_model(self):
-        self.assertEqual(core.STT_RELEASE_QUANT, "q4_k")
-        self.assertEqual(core.STT_FALLBACK_MODEL,
-                         "models/stt/persian-wav2vec2-v1-q4_k.gguf")
-
-    def test_prepare_pins_fallback_revision_size_and_checksum(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "windows_prepare", Path(__file__).parents[1] / "windows" / "prepare.py")
-        prepare = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(prepare)
-        self.assertEqual(prepare.CRISP_MODEL_REVISION,
-                         "54502d86705d8491e1a0359e5059d6515fb9aacd")
-        self.assertEqual(prepare.CRISP_MODEL_SIZE, core.STT_QUANTS[core.STT_RELEASE_QUANT])
-        self.assertEqual(prepare.CRISP_MODEL_SHA256,
-                         "f5ff18f58645ff9c617684aceab5732b406228fb624614b33bf527b82f1e7c64")
-
-
-class EngineTests(unittest.TestCase):
-    def test_engine_install_returns_new_executable_not_other_installed_build(self):
-        with tempfile.TemporaryDirectory() as directory:
-            dest = Path(directory)
-            previous = dest / "cpu" / "crispasr.exe"
-            previous.parent.mkdir()
-            previous.write_bytes(b"old CPU engine")
-            archive = dest / "engine.zip"
-            with zipfile.ZipFile(archive, "w") as output:
-                output.writestr("vulkan/crispasr.exe", b"new GPU engine")
-            entry = {"name": "engine.zip", "browser_download_url": "https://example.test/engine.zip",
-                     "size": archive.stat().st_size, "digest": "sha256:" + "a" * 64}
-            with patch.object(core, "crispasr_asset", return_value="engine.zip"), \
-                    patch.object(core, "_download_json", return_value={"assets": [entry]}), \
-                    patch.object(core, "_download", return_value=archive) as download:
-                log = lambda _: None
-                exe = core.download_crispasr(dest, log, "vulkan")
-            self.assertEqual(exe, dest / "vulkan" / "crispasr.exe")
-            self.assertEqual(previous.read_bytes(), b"old CPU engine")
-            download.assert_called_once_with(entry["browser_download_url"], archive, log,
-                                             expected_size=entry["size"], expected_sha256="a" * 64)
-
-    def test_windows_vulkan_and_cpu_assets(self):
-        with patch("platform.system", return_value="Windows"), patch("platform.machine", return_value="AMD64"):
-            self.assertEqual(core.crispasr_asset(), "crispasr-windows-x86_64-vulkan.zip")
-            self.assertEqual(core.crispasr_asset("cpu"), "crispasr-windows-x86_64-cpu.zip")
-
-    def test_macos_rejects_unavailable_vulkan_build(self):
-        with patch("platform.system", return_value="Darwin"), patch("platform.machine", return_value="arm64"):
-            with self.assertRaisesRegex(ValueError, "Select CPU"):
-                core.crispasr_asset("vulkan")
-            self.assertEqual(core.crispasr_asset("cpu"), "crispasr-macos-arm64.tar.gz")
-
-    def test_linux_vulkan_asset(self):
-        with patch("platform.system", return_value="Linux"), patch("platform.machine", return_value="x86_64"):
-            self.assertEqual(core.crispasr_asset("vulkan"), "crispasr-linux-x86_64-vulkan.tar.gz")
-
-    def test_gpu_args(self):
-        self.assertEqual(core._gpu_args(core.Config(gpu_backend="vulkan", gpu_device=1)),
-                         ["--gpu-backend", "vulkan", "-dev", "1"])
-        self.assertEqual(core._gpu_args(core.Config(gpu_backend="cpu")), ["--gpu-backend", "cpu"])
-
-    def test_transcription_passes_gpu_selection_and_disables_punctuation_companion(self):
-        with tempfile.TemporaryDirectory() as directory:
-            cfg = core.Config(stt_engine="crispasr", stt_model="test.gguf", gpu_backend="vulkan", gpu_device=1)
-            result = SimpleNamespace(returncode=0, stdout="test transcript", stderr="")
-            with patch.object(core, "DATA_DIR", Path(directory)), \
-                    patch.object(core.SttEngine, "status", return_value=(True, "ok")), \
-                    patch.object(core, "find_crispasr", return_value=Path("crispasr.exe")), \
-                    patch.object(core, "_run", return_value=result) as run:
-                text = core.SttEngine(cfg).transcribe(np.zeros(16000, dtype=np.float32))
-            command = run.call_args.args[0]
-            self.assertEqual(text, "test transcript")
-            self.assertIn("--no-punctuation", command)
-            self.assertEqual(command[command.index("--gpu-backend") + 1], "vulkan")
-            self.assertEqual(command[command.index("-dev") + 1], "1")
-            self.assertNotIn("--auto-download", command)
+    def test_package_preparation_does_not_include_crispasr_or_old_stt_models(self):
+        prepare_source = (Path(__file__).parents[1] / "windows" / "prepare.py").read_text()
+        spec_source = (Path(__file__).parents[1] / "Vazhe.spec").read_text()
+        self.assertNotIn("CRISP_MODEL", prepare_source)
+        self.assertNotIn("ENGINES =", prepare_source)
+        self.assertNotIn("crispasr.exe", spec_source)
+        self.assertNotIn("STT_FALLBACK_MODEL", spec_source)
 
     def test_synthesis_passes_both_models_and_gpu_selection(self):
         with tempfile.TemporaryDirectory() as directory:
-            cfg = core.Config(t3_path="custom-t3.gguf", s3gen_path="custom-s3.gguf",
-                              gpu_backend="vulkan", gpu_device=1)
+            cfg = core.Config(t3_path="custom-t3.gguf", s3gen_path="custom-s3.gguf")
 
             def synth(command, timeout):
                 Path(command[command.index("--tts-output") + 1]).write_bytes(b"test audio")
@@ -206,8 +140,6 @@ class EngineTests(unittest.TestCase):
             command = run.call_args.args[0]
             self.assertEqual(command[command.index("-m") + 1], str(core.resolve_path(cfg.t3_path)))
             self.assertEqual(command[command.index("--codec-model") + 1], str(core.resolve_path(cfg.s3gen_path)))
-            self.assertEqual(command[command.index("--gpu-backend") + 1], "vulkan")
-            self.assertEqual(command[command.index("-dev") + 1], "1")
             self.assertEqual(output.read_bytes(), b"test audio")
 
     def test_truncated_t3_is_rejected_before_launch(self):

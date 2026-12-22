@@ -31,20 +31,6 @@ Multilingual Speech," Interspeech 2026,
 upstream model's stated training source; it does not claim that Vazhe contains
 or redistributes the YODAS dataset.
 
-## CrispASR Persian fallback model
-
-The offline CrispASR fallback is the Q4_K GGUF conversion of Seyed Ali's
-Persian Wav2Vec2 model, based on the upstream
-<https://huggingface.co/SeyedAli/Persian-Speech-Transcription-Wav2Vec2-V1>
-model. Both the upstream model and its
-<https://huggingface.co/officialmobai/Persian-meow> conversion repository
-identify the MIT License. The GGUF is pinned and SHA-256 verified by
-`windows/prepare.py`; it is included as `bundled/models/stt/persian-wav2vec2-v1-q4_k.gguf`.
-The model author's dataset card identifies
-<https://huggingface.co/datasets/SeyedAli/Persian-Audio-Dataset> as a training
-data source. The included `bundled/licenses/persian-wav2vec2/LICENSE` contains
-the MIT terms and credits the original model and GGUF conversion repositories.
-
 ## Silero VAD
 
 The bundled `silero_vad.onnx` model is Silero VAD, distributed under the MIT
